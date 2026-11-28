@@ -61,7 +61,9 @@ def _install_stubs():
         "PIL.Image": pil.Image, "PIL.ImageDraw": pil.ImageDraw, "tkcalendar": tkcalendar,
     }
     for name, module in modules.items():
-        sys.modules.setdefault(name, module)
+        # Always replace: with the real packages installed (e.g. in CI) the
+        # tests must still never touch COM, a tray icon or Tk widgets.
+        sys.modules[name] = module
 
 
 _install_stubs()

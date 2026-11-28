@@ -1,8 +1,17 @@
+; build.bat passes the version from version.py; defaults allow a direct ISCC run.
+#ifndef AppVersion
+  #define AppVersion "0.0.0-dev"
+#endif
+#ifndef AppVersionNumeric
+  #define AppVersionNumeric "0.0.0"
+#endif
+
 [Setup]
 AppName=Exchange Mirror
 ; Keep the historical identity (previously defaulted to AppName) for updates.
 AppId=Exchange Mirror
-AppVersion=1.0
+AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersionNumeric}
 AppPublisher=Exchange Mirror
 DefaultDirName={autopf}\Exchange Mirror
 DefaultGroupName=Exchange Mirror

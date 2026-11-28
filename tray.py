@@ -22,6 +22,7 @@ import pystray
 from PIL import Image, ImageDraw
 
 import mirror
+from version import __version__
 
 log = logging.getLogger("mirror")
 
@@ -489,7 +490,7 @@ def show_settings(controller):
 def show_about():
     """Display About dialog with author info and clickable links."""
     text = (
-        "Exchange Mirror v1.0\n"
+        f"Exchange Mirror v{__version__}\n"
         "\n"
         "Bidirectional Outlook calendar sync.\n"
         "\n"
