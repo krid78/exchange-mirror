@@ -225,6 +225,16 @@ nonempty text. Category lists use the Windows regional list separator.
 **Want to remove all mirrored items**
 - Filter your calendar by the `Mirrored` category and delete them, or search for the `[Mirror]` subject prefix
 
+## Related Project: ICS Importer
+
+Want to bring a public ICS feed, such as a timetable or a shared calendar, into
+Outlook instead of mirroring between two accounts? The separate
+**[exchange-ics-importer](https://github.com/krid78/exchange-ics-importer)** syncs one
+HTTPS ICS feed one-way into a calendar you choose in classic Outlook for Windows.
+Every run shows a preview and changes nothing until you confirm. It is a separate
+download with its own releases and is independent of Exchange Mirror's tray app
+and settings.
+
 ## Building from Source
 
 Requires Python 3.10+, and [Inno Setup 6](https://jrsoftware.org/isinfo.php) for the installer.
