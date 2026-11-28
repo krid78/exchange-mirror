@@ -1,0 +1,112 @@
+name: Release
+
+# Builds and publishes a GitHub release for every version tag that points to
+# a commit on main. Tags with a pre-release suffix (e.g. v1.1.0-beta.2) are
+# published as pre-releases.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check out tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Require tag on main and matching version.py
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw "Tag $env:TAG does not point to a commit on main." }
+          $version = (python -c "import version; print(version.__version__)").Trim()
+          if ("v$version" -ne $env:TAG) { throw "version.py says $version, tag is $env:TAG." }
+          "VERSION=$version" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Ensure Inno Setup 6
+        run: |
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed." }
+          }
+
+      - name: Build executable and installer
+        shell: cmd
+        run: call build.bat
+
+      - name: Package release assets
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $base = "exchange-mirror-$env:TAG"
+          git archive --format=zip --prefix="$base/" -o "out/$base-source.zip" $env:GITHUB_SHA
+          Copy-Item dist/Exchange_Mirror_Setup.exe "out/$base-win-amd64-setup.exe"
+          Push-Location out
+          Get-ChildItem -File | Sort-Object Name | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.Name -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content -Encoding ascii SHA256SUMS.txt
+          Pop-Location
+          Get-Content out/SHA256SUMS.txt
+
+      - name: Write release notes
+        run: |
+          $notes = @"
+          Exchange Mirror $env:TAG, built from commit $env:GITHUB_SHA.
+
+          ## Downloads
+
+          - ``exchange-mirror-$env:TAG-win-amd64-setup.exe``: Windows installer (x64). No Python installation required. The installer is not signed.
+          - ``exchange-mirror-$env:TAG-source.zip``: source code at this tag.
+          - ``SHA256SUMS.txt``: SHA-256 checksums.
+
+          Testing notes: [docs/testprotokoll-sync-autostart.md](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:TAG/docs/testprotokoll-sync-autostart.md)
+          "@
+          # Optional hand-written notes for this tag go first.
+          $custom = "docs/release-notes/$env:TAG.md"
+          if (Test-Path $custom) { $notes = (Get-Content -Raw $custom).TrimEnd() + "`n`n" + $notes }
+          Set-Content -Encoding utf8 out/RELEASE_NOTES.md $notes
+          Get-Content out/RELEASE_NOTES.md
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = Get-ChildItem out -File | Where-Object Name -ne "RELEASE_NOTES.md" |
+            ForEach-Object { $_.FullName }
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG @assets --clobber
+          } else {
+            $flags = @()
+            if ($env:VERSION -match "-") { $flags += "--prerelease" }
+            gh release create $env:TAG @assets --verify-tag --title "Exchange Mirror $env:TAG" `
+              --notes-file out/RELEASE_NOTES.md @flags
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Publishing the release failed." }

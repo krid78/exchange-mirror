@@ -51,9 +51,19 @@ echo.
 echo Copying config.py into dist\mirror\ ...
 copy /Y config.py dist\mirror\config.py
 
+rem Version comes from version.py. The numeric part (before "-") feeds the
+rem Windows file version, which must not contain a pre-release suffix.
+set "APP_VERSION="
+for /f "delims=" %%V in ('python -c "import version; print(version.__version__)"') do set "APP_VERSION=%%V"
+if not defined APP_VERSION (
+    echo Cannot read version.py
+    exit /b 1
+)
+for /f "tokens=1 delims=-+" %%N in ("%APP_VERSION%") do set "APP_VERSION_NUMERIC=%%N"
+
 echo.
-echo Building installer...
-"%ISCC_EXE%" installer.iss
+echo Building installer %APP_VERSION%...
+"%ISCC_EXE%" "/DAppVersion=%APP_VERSION%" "/DAppVersionNumeric=%APP_VERSION_NUMERIC%" installer.iss
 if errorlevel 1 (
     echo.
     echo INSTALLER BUILD FAILED

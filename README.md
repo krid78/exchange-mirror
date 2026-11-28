@@ -263,7 +263,19 @@ build.bat
 `build.bat` does three things:
 1. Installs Python dependencies
 2. Runs PyInstaller to produce `dist\mirror\`
-3. Runs Inno Setup to produce `dist\Exchange_Mirror_Setup.exe`
+3. Runs Inno Setup to produce `dist\Exchange_Mirror_Setup.exe`, stamped with the version from `version.py`
+
+**Tests** (no Outlook or pywin32 needed):
+
+```bat
+python -m unittest discover -s tests
+```
+
+**Releases:** pushing a tag `v<version>` that points to a commit on `main` runs
+`.github/workflows/release.yml`. The tag must match `__version__` in `version.py`.
+The workflow runs the tests, builds the installer and publishes a GitHub release with
+`exchange-mirror-<tag>-win-amd64-setup.exe`, `exchange-mirror-<tag>-source.zip` and
+`SHA256SUMS.txt`. Tags with a suffix such as `-beta.2` become pre-releases.
 
 **Running in dev mode** (requires Outlook already running):
 
