@@ -38,7 +38,7 @@
 2. Make sure Outlook is running with both accounts connected
 3. Launch **Exchange Mirror** from the Start Menu
 4. The app appears as a blue sync icon in the system tray
-5. Right-click the tray icon to start/stop sync, view settings, or exit
+5. Automatic sync starts right away. Left-click the tray icon to sync now; right-click it to stop/start automatic sync, open settings, or exit
 
 On first run, right-click the tray icon → **Settings...** to adjust your sync preferences — no need to hand-edit config files.
 
@@ -77,9 +77,15 @@ all-users installation, each user enables **Start on Windows login** in the
 application's **Settings** after launching it normally. The global installer
 does not create a startup entry for the administrator account or enable startup
 for everyone. Existing per-user startup entries remain in place during updates
-in the same scope and directory. Disable autostart in Settings before uninstalling,
-especially for an all-users installation, whose uninstaller cannot clean up every
-user's startup entry.
+in the same scope and directory. Disable autostart in Settings before uninstalling
+an all-users installation, whose uninstaller cannot clean up every user's startup
+entry; a per-user uninstaller removes the entry pointing to its own copy.
+
+After starting (also via Windows login), Exchange Mirror begins its periodic sync
+automatically unless **Start automatic sync when Exchange Mirror starts** is
+disabled in Settings (`AUTO_START_SYNC`). If Outlook is not ready yet, it retries
+after 1, 2 and then every 5 minutes (at most the sync interval). Only one
+instance runs per Windows session; a second launch shows a notice and exits.
 
 ## How Syncing Works
 
@@ -168,7 +174,7 @@ You can verify your accounts by right-clicking the tray icon and choosing **Sett
 
 ## Configuration (`config.py`)
 
-Most settings can be changed from the tray icon's **Settings...** dialog. Advanced users can also edit `config.py` directly — changes take effect on the next sync cycle (no restart needed).
+Most settings can be changed from the tray icon's **Settings...** dialog. Advanced users can also edit `config.py` directly (Start Menu → **Edit Configuration** opens the active file) — changes take effect on the next sync cycle (no restart needed).
 
 For an installed build, the active configuration is
 `%APPDATA%\Exchange Mirror\config.py`; development runs use the file beside
@@ -191,7 +197,8 @@ automatically on upgrade.
 | `ANONYMIZE_ALL` | `False` | Anonymize all eligible mirrors; also available in Settings → General → Privacy |
 | `ANONYMIZED_SUBJECT` | `Belegt` | Replacement title before applying the mirror prefix; config-file setting |
 | `ACCOUNT_A` / `ACCOUNT_B` | *(empty)* | SMTP address or display name of accounts to sync (see Account Setup) |
-| `START_ON_WINDOWS_LOGIN` | `False` | Start Exchange Mirror automatically when Windows starts |
+| `START_ON_WINDOWS_LOGIN` | `False` | Informational copy of the Settings checkbox. The per-user registry Run key decides autostart; editing this value has no effect |
+| `AUTO_START_SYNC` | `True` | Start the periodic sync when the app starts; also available in Settings → General |
 
 The installer preserves your `config.py` edits during upgrades — it won't overwrite an existing config.
 
@@ -215,7 +222,8 @@ nonempty text. Category lists use the Windows regional list separator.
 - You have 3+ Outlook accounts and haven't told the app which two to sync. Set `ACCOUNT_A` and `ACCOUNT_B` in Settings or `config.py`
 
 **Sync doesn't seem to run**
-- Right-click the tray icon — if it says "Start Sync", sync is stopped. Click to start it
+- Right-click the tray icon — if it says "Start Automatic Sync", periodic sync is stopped. Click to start it
+- A sync requested while another one is still running is skipped (see the log); wait for it to finish
 - Check `mirror.log` (Advanced tab → **Open Log**) for errors
 
 **Mirrors aren't appearing**
@@ -272,7 +280,7 @@ python mirror.py     # one-shot sync (interactive account selection if 3+ accoun
 
 ## Uninstalling
 
-Use **Add or Remove Programs** in Windows Settings, or run the uninstaller from the Start Menu group. The auto-start registry entry is removed automatically.
+Use **Add or Remove Programs** in Windows Settings, or run the uninstaller from the Start Menu group. For a per-user installation, the auto-start registry entry pointing to that copy is removed automatically.
 
 ## Contributing
 
