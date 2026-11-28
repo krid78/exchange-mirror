@@ -1,5 +1,9 @@
 # Manual ICS calendar importer
 
+> **Moved:** the importer is now developed in
+> [krid78/exchange-ics-importer](https://github.com/krid78/exchange-ics-importer).
+> This copy reflects the extracted state `e735f5e` and is no longer maintained.
+
 ## Intended behavior
 
 The importer is a separate, manually started tool for synchronizing a public
