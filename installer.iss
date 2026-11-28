@@ -27,7 +27,8 @@ Source: "dist\mirror\config.py"; DestDir: "{app}"; Flags: onlyifdoesntexist
 
 [Icons]
 Name: "{group}\Exchange Mirror"; Filename: "{app}\mirror.exe"
-Name: "{group}\Edit Configuration"; Filename: "notepad.exe"; Parameters: """{app}\config.py"""
+; Opens the live per-user config (%APPDATA%\Exchange Mirror\config.py), not the template in {app}.
+Name: "{group}\Edit Configuration"; Filename: "{app}\mirror.exe"; Parameters: "--edit-config"
 Name: "{group}\Uninstall Exchange Mirror"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Exchange Mirror"; Filename: "{app}\mirror.exe"; Tasks: desktopicon
 
@@ -42,3 +43,22 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\mirror.exe"; Description: "Launch Exchange Mirror now"; Flags: nowait postinstall skipifsilent
+
+[Code]
+const
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  RunValue = 'ExchangeMirror';
+
+// The [Registry] entry only removes the Run value when the setup task created
+// it. Autostart enabled later in Settings writes the same value, so remove it
+// here too - but only for this per-user installation, and only if it still
+// points to this copy (an elevated uninstaller must not touch the admin's HKCU).
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Data: String;
+begin
+  if (CurUninstallStep = usUninstall) and not IsAdminInstallMode then
+    if RegQueryStringValue(HKCU, RunKey, RunValue, Data) then
+      if Pos(Lowercase(ExpandConstant('{app}\mirror.exe')), Lowercase(Data)) > 0 then
+        RegDeleteValue(HKCU, RunKey, RunValue);
+end;

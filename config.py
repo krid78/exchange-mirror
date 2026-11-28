@@ -17,8 +17,14 @@ SYNC_CHUNK_DAYS = 7
 # Preview mode - set True to see what would be synced without making changes
 DRY_RUN = False
 
-# Start Exchange Mirror automatically when Windows starts
+# Informational only: the per-user registry Run key decides whether Exchange
+# Mirror starts on Windows login. Use Settings to change it; this value is
+# updated there when saved. Editing it here has no effect.
 START_ON_WINDOWS_LOGIN = False
+
+# Start the periodic sync as soon as the tray app starts (including after
+# Windows login). Set to False to start it manually from the tray menu.
+AUTO_START_SYNC = True
 
 # Log file path
 LOG_FILE = "mirror.log"

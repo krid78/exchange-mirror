@@ -78,8 +78,13 @@ CONFIG_DEFAULTS = [
         "# disable chunking and sync the whole window in a single pass.",
     ]),
     ("START_ON_WINDOWS_LOGIN", False, [
-        "# Start Exchange Mirror automatically when Windows starts. Kept in sync",
-        "# with the registry Run key by the Settings dialog when saved.",
+        "# Informational only: the per-user registry Run key decides whether Exchange",
+        "# Mirror starts on Windows login. Use Settings to change it; this value is",
+        "# updated there when saved. Editing it here has no effect.",
+    ]),
+    ("AUTO_START_SYNC", True, [
+        "# Start the periodic sync as soon as the tray app starts (including after",
+        "# Windows login). Set to False to start it manually from the tray menu.",
     ]),
     ("DO_NOT_SYNC_CATEGORY", "DoNotSync", [
         "# Exclude appointments with this complete category name (case-insensitive).",
@@ -736,7 +741,13 @@ def sync_one_direction(source_account, dest_account, source_email):
                 "  Chunk %d/%d: %s -> %s",
                 i, total, chunk_start.strftime("%Y-%m-%d"), chunk_end.strftime("%Y-%m-%d"),
             )
-        _sync_window(source_calendar, dest_calendar, source_email, chunk_start, chunk_end)
+        try:
+            _sync_window(source_calendar, dest_calendar, source_email, chunk_start, chunk_end)
+        except pywintypes.com_error:
+            # Reading a window failed (e.g. Outlook busy). Nothing in this chunk
+            # was cleaned up, so skipping it is safe; continue with the rest.
+            log.warning("  Cannot read calendar window %s -> %s; skipped",
+                        chunk_start.strftime("%Y-%m-%d"), chunk_end.strftime("%Y-%m-%d"))
 
 
 class SeriesCategoryResolver:

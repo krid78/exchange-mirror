@@ -9,6 +9,7 @@ import ctypes
 import logging
 import os
 import queue
+import sys
 import threading
 import tkinter as tk
 from tkinter import messagebox, scrolledtext, ttk
@@ -114,6 +115,7 @@ class SettingsDialog:
         self._anonymized_subject = cfg.ANONYMIZED_SUBJECT
         self._secret_category = cfg.SECRET_CATEGORY
         self._v_startup    = tk.BooleanVar(value=mirror.is_startup_enabled())
+        self._v_auto_sync  = tk.BooleanVar(value=cfg.AUTO_START_SYNC)
         self._v_log_file   = tk.StringVar(value=cfg.LOG_FILE)
         self._v_account_a  = tk.StringVar(value=cfg.ACCOUNT_A or "")
         self._v_account_b  = tk.StringVar(value=cfg.ACCOUNT_B or "")
@@ -256,6 +258,8 @@ class SettingsDialog:
         # Startup
         ttk.Checkbutton(tab, text="Start Exchange Mirror when Windows starts",
                         variable=self._v_startup).pack(anchor="w")
+        ttk.Checkbutton(tab, text="Start automatic sync when Exchange Mirror starts",
+                        variable=self._v_auto_sync).pack(anchor="w")
 
     def _build_accounts_tab(self, notebook):
         tab = ttk.Frame(notebook, padding=10)
@@ -389,13 +393,18 @@ class SettingsDialog:
         handler.setLevel(logging.INFO)
         logging.getLogger("mirror").addHandler(handler)
 
-        def _run():
-            try:
-                self._controller.run_once()
-                self._ui_queue.put(lambda: self._lbl_sync.config(text="Sync triggered.", foreground="green"))
-            finally:
-                logging.getLogger("mirror").removeHandler(handler)
-        threading.Thread(target=_run, daemon=True).start()
+        # Keep the handler attached until the sync thread has finished:
+        # run_once() returns immediately, so removing it right after the call
+        # would drop every line the sync logs.
+        def _done(result):
+            logging.getLogger("mirror").removeHandler(handler)
+            text, color = _SYNC_NOW_STATUS.get(result, _SYNC_NOW_STATUS[SYNC_FAILED])
+            self._ui_queue.put(lambda: self._lbl_sync.config(text=text, foreground=color))
+        try:
+            self._controller.run_once(on_done=_done)
+        except Exception:
+            logging.getLogger("mirror").removeHandler(handler)
+            raise
 
     # ------------------------------------------------------------------
     # Save / Cancel
@@ -415,6 +424,7 @@ class SettingsDialog:
                 "DRY_RUN":               self._v_dry_run.get(),
                 "ANONYMIZE_ALL":         self._v_anonymize_all.get(),
                 "START_ON_WINDOWS_LOGIN": self._v_startup.get(),
+                "AUTO_START_SYNC":       self._v_auto_sync.get(),
                 "LOG_FILE":              self._v_log_file.get().strip() or "mirror.log",
                 "ACCOUNT_A":             self._extract_account(self._v_account_a.get()),
                 "ACCOUNT_B":             self._extract_account(self._v_account_b.get()),
@@ -495,70 +505,136 @@ def show_about():
         webbrowser.open("https://www.markus-begerow.de/linktree")
 
 
+# Results of a single sync attempt (see SyncController._run_one_sync).
+SYNC_OK = "ok"
+SYNC_BUSY = "busy"            # another cycle was already running; nothing done
+SYNC_NOT_READY = "not_ready"  # Outlook unreachable or accounts not loaded yet
+SYNC_FAILED = "failed"
+
+_SYNC_NOW_STATUS = {
+    SYNC_OK: ("Sync complete.", "green"),
+    SYNC_BUSY: ("A sync is already running; request skipped.", "orange"),
+    SYNC_NOT_READY: ("Outlook is not ready; see the log.", "red"),
+    SYNC_FAILED: ("Sync failed; see the log.", "red"),
+}
+
+# Retry delays (seconds) while Outlook is not ready yet, e.g. right after
+# Windows login. Each delay is capped at the configured sync interval.
+NOT_READY_RETRY_SECONDS = (60, 120, 300)
+
+
 class SyncController:
-    """Manages the background sync thread."""
+    """Manages the background sync loop and manual sync requests.
+
+    At most one sync cycle runs at a time, whether it was started by the
+    interval loop, the tray menu or the Settings dialog: overlapping cycles
+    both see "no mirror yet" and create duplicate copies.
+    """
 
     def __init__(self):
-        self._stop_event = threading.Event()
-        self._thread = None
-        self._lock = threading.Lock()
+        self._state_lock = threading.Lock()   # guards running/_stop_event/_threads
+        self._cycle_lock = threading.Lock()   # held while a sync cycle runs
+        self._stop_event = None
+        self._threads = []
         self.running = False
 
     def start(self):
-        with self._lock:
+        with self._state_lock:
             if self.running:
                 return
-            self._stop_event.clear()
-            self._thread = threading.Thread(target=self._sync_loop, daemon=True)
-            self._thread.start()
+            # A fresh event per loop: a loop that is still finishing its
+            # current cycle after stop() keeps its own (set) event and exits,
+            # instead of being revived when the next start() clears a shared one.
+            self._stop_event = stop_event = threading.Event()
+            thread = threading.Thread(target=self._sync_loop, args=(stop_event,), daemon=True)
+            self._threads = [t for t in self._threads if t.is_alive()] + [thread]
+            thread.start()
             self.running = True
             log.info("Sync started.")
 
     def stop(self):
-        with self._lock:
+        with self._state_lock:
             if not self.running:
                 return
             self._stop_event.set()
             self.running = False
             log.info("Sync stopping...")
 
-    def shutdown(self):
+    def shutdown(self, timeout=10):
         self.stop()
-        if self._thread is not None:
-            self._thread.join(timeout=10)
+        with self._state_lock:
+            threads = list(self._threads)
+        for thread in threads:
+            thread.join(timeout=timeout)
 
-    def run_once(self):
-        """Trigger a single sync cycle outside the interval loop."""
+    def run_once(self, on_done=None):
+        """Trigger a single sync cycle outside the interval loop.
+
+        Returns the worker thread. on_done(result) is called on that thread
+        when the cycle has finished (result is one of the SYNC_* values).
+        """
         def _go():
+            result = SYNC_FAILED
             pythoncom.CoInitialize()
             try:
-                self._run_one_sync()
+                result = self._run_one_sync()
             finally:
                 pythoncom.CoUninitialize()
-        threading.Thread(target=_go, daemon=True).start()
+                if on_done is not None:
+                    on_done(result)
+        thread = threading.Thread(target=_go, daemon=True)
+        thread.start()
+        return thread
 
-    def _sync_loop(self):
+    def _sync_loop(self, stop_event):
         pythoncom.CoInitialize()
         try:
-            while not self._stop_event.is_set():
-                self._run_one_sync()
-                cfg = mirror._load_config()
-                interval = getattr(cfg, "SYNC_INTERVAL_MINUTES", 15) * 60
-                self._stop_event.wait(timeout=interval)
+            not_ready_count = 0
+            while not stop_event.is_set():
+                result = self._run_one_sync()
+                try:
+                    cfg = mirror._load_config()
+                    interval = getattr(cfg, "SYNC_INTERVAL_MINUTES", 15) * 60
+                except Exception:
+                    log.exception("Cannot load config; using default interval")
+                    interval = 15 * 60
+                if result == SYNC_NOT_READY:
+                    delay = NOT_READY_RETRY_SECONDS[
+                        min(not_ready_count, len(NOT_READY_RETRY_SECONDS) - 1)]
+                    not_ready_count += 1
+                    interval = min(interval, delay)
+                    log.info("Outlook not ready; retrying in %d s.", interval)
+                else:
+                    not_ready_count = 0
+                stop_event.wait(timeout=interval)
         finally:
             pythoncom.CoUninitialize()
 
     def _run_one_sync(self):
+        if not self._cycle_lock.acquire(blocking=False):
+            log.info("A sync is already running; request skipped.")
+            return SYNC_BUSY
+        try:
+            return self._sync_cycle()
+        finally:
+            self._cycle_lock.release()
+
+    def _sync_cycle(self):
         try:
             cfg = mirror._load_config()
 
             # Fresh COM object each cycle
-            outlook = mirror.get_outlook()
-            accounts = mirror.get_outlook_accounts(outlook)
+            try:
+                outlook = mirror.get_outlook()
+                accounts = mirror.get_outlook_accounts(outlook)
+            except Exception as exc:
+                # Expected right after Windows login; keep the log readable.
+                log.warning("Cannot reach Outlook: %s", exc)
+                return SYNC_NOT_READY
 
             if len(accounts) < 2:
                 log.error("Need at least 2 accounts, found %d.", len(accounts))
-                return
+                return SYNC_NOT_READY
 
             account_a_hint = getattr(cfg, "ACCOUNT_A", "")
             account_b_hint = getattr(cfg, "ACCOUNT_B", "")
@@ -577,9 +653,11 @@ class SyncController:
             mirror.sync_one_direction(account_b, account_a, smtp_b)
 
             log.info("Sync complete at %s.", datetime.now().strftime("%H:%M:%S"))
+            return SYNC_OK
 
         except Exception:
             log.exception("Sync cycle failed")
+            return SYNC_FAILED
 
 
 _STOP_SETTINGS_WORKER = object()
@@ -601,11 +679,46 @@ def _settings_worker(controller, requests):
         show_settings(controller)
 
 
-def main():
-    mirror.init()
-    controller = SyncController()
+_SINGLE_INSTANCE_MUTEX = r"Local\ExchangeMirror.Tray"
+_ERROR_ALREADY_EXISTS = 183
+_mutex_handle = None  # kept for the process lifetime; released by Windows on exit
 
-    settings_requests = queue.Queue()
+
+def _acquire_single_instance():
+    """Return False if another Exchange Mirror tray instance already runs in
+    this Windows session (e.g. autostart plus a Start-menu launch), which
+    would otherwise sync concurrently and create duplicate mirrors."""
+    global _mutex_handle
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    handle = kernel32.CreateMutexW(None, False, _SINGLE_INSTANCE_MUTEX)
+    if not handle:
+        return True  # cannot tell; do not block startup
+    if ctypes.get_last_error() == _ERROR_ALREADY_EXISTS:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+        return False
+    _mutex_handle = handle
+    return True
+
+
+def _message_box(text, flags):
+    ctypes.windll.user32.MessageBoxW(0, text, "Exchange Mirror", flags)
+
+
+def edit_config():
+    """Open the live per-user config.py (the one the app actually reads)."""
+    import subprocess
+    mirror._load_config()  # migrates/backfills it, raises if missing
+    subprocess.Popen(["notepad.exe", mirror._get_config_path()])
+
+
+def build_menu_items(controller, on_settings, on_about, on_exit):
+    """Tray menu. The default item (left-click on the icon) only ever
+    triggers a sync; it must not toggle the loop, or a second click to
+    "sync again" would silently stop automatic syncing."""
+
+    def on_sync_now(icon, item):
+        controller.run_once()
 
     def on_toggle(icon, item):
         if controller.running:
@@ -613,6 +726,44 @@ def main():
         else:
             controller.start()
         icon.update_menu()
+
+    def toggle_text(item):
+        return "Stop Automatic Sync" if controller.running else "Start Automatic Sync"
+
+    return (
+        pystray.MenuItem("Sync Now", on_sync_now, default=True),
+        pystray.MenuItem(toggle_text, on_toggle),
+        pystray.MenuItem("Settings...", on_settings),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("About...", on_about),
+        pystray.MenuItem("Exit", on_exit),
+    )
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+
+    if "--edit-config" in argv:
+        try:
+            edit_config()
+        except Exception as exc:
+            _message_box(f"Cannot open the configuration:\n{exc}", 0x10)
+        return
+
+    if not _acquire_single_instance():
+        _message_box("Exchange Mirror is already running (see the system tray).", 0x40)
+        return
+
+    try:
+        mirror.init()
+    except Exception as exc:
+        # Launched via autostart there is no console: make failures visible.
+        _message_box(f"Exchange Mirror could not start:\n{exc}", 0x10)
+        return
+
+    controller = SyncController()
+
+    settings_requests = queue.Queue()
 
     def on_settings(icon, item):
         settings_requests.put(None)
@@ -625,16 +776,7 @@ def main():
         settings_requests.put(_STOP_SETTINGS_WORKER)
         icon.stop()
 
-    def toggle_text(item):
-        return "Stop Sync" if controller.running else "Start Sync"
-
-    menu = pystray.Menu(
-        pystray.MenuItem(toggle_text, on_toggle, default=True),
-        pystray.MenuItem("Settings...", on_settings),
-        pystray.Menu.SEPARATOR,
-        pystray.MenuItem("About...", on_about),
-        pystray.MenuItem("Exit", on_exit),
-    )
+    menu = pystray.Menu(*build_menu_items(controller, on_settings, on_about, on_exit))
 
     icon = pystray.Icon(
         name="exchange-mirror",
@@ -646,6 +788,13 @@ def main():
     # Run the tray icon loop on its own thread so the main thread stays
     # free for Tk (see _settings_worker docstring for why that's required).
     icon.run_detached()
+
+    # Without this, a Windows-login autostart only shows the icon and never
+    # syncs until someone clicks "Start". The loop retries quickly while
+    # Outlook is still starting up.
+    if getattr(mirror.config, "AUTO_START_SYNC", True):
+        controller.start()
+
     _settings_worker(controller, settings_requests)
 
 
